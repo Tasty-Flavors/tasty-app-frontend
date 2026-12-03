@@ -4,7 +4,7 @@
   "private": true,
   "description": "Painel do restaurante Tasty Flavors (Next.js)",
   "engines": {
-    "node": "22.x"
+    "node": "26.x"
   },
   "scripts": {
     "dev": "node scripts/ambiente.mjs dev dev -p 4200",
