@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /*
  * Roda o Next com um dos ambientes de ambientes/.
- * Uso: node scripts/ambiente.mjs <dev|hml|prod> <dev|build|start> [argumentos do next]
+ * Uso: node scripts/ambiente.mjs <dev|hml|prod|auto> <dev|build|start> [argumentos do next]
+ *
+ * "auto" escolhe pelo deploy da Vercel: preview usa hml; produção (ou fora da Vercel) usa prod.
  *
  * Prioridade: variáveis já definidas no shell/CI > <ambiente>.local.env > <ambiente>.env
  */
@@ -25,9 +27,10 @@ function lerArquivo(nome) {
   return existsSync(arquivo) ? parseEnv(readFileSync(arquivo, "utf8")) : {};
 }
 
-const [ambiente, comando, ...argumentos] = process.argv.slice(2);
+const [ambienteInformado, comando, ...argumentos] = process.argv.slice(2);
+const ambiente = ambienteInformado === "auto" ? (process.env.VERCEL_ENV === "preview" ? "hml" : "prod") : ambienteInformado;
 if (!AMBIENTES.includes(ambiente) || !comando) {
-  falhar(`Uso: node scripts/ambiente.mjs <${AMBIENTES.join("|")}> <dev|build|start> [argumentos]`);
+  falhar(`Uso: node scripts/ambiente.mjs <${AMBIENTES.join("|")}|auto> <dev|build|start> [argumentos]`);
 }
 
 const definidasNoShell = Object.fromEntries(Object.entries(process.env).filter(([chave]) => chave.startsWith("NEXT_PUBLIC_")));

@@ -3,11 +3,14 @@
   "version": "0.2.0",
   "private": true,
   "description": "Painel do restaurante Tasty Flavors (Next.js)",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "node scripts/ambiente.mjs dev dev -p 4200",
     "dev:hml": "node scripts/ambiente.mjs hml dev -p 4200",
     "dev:prod": "node scripts/ambiente.mjs prod dev -p 4200",
-    "build": "npm run build:prod",
+    "build": "node scripts/ambiente.mjs auto build",
     "build:dev": "node scripts/ambiente.mjs dev build",
     "build:hml": "node scripts/ambiente.mjs hml build",
     "build:prod": "node scripts/ambiente.mjs prod build",
