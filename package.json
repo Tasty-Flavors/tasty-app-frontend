@@ -1,0 +1,34 @@
+{
+  "name": "tasty-app-frontend",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Painel do restaurante Tasty Flavors (Next.js)",
+  "scripts": {
+    "dev": "node scripts/ambiente.mjs dev dev -p 4200",
+    "dev:hml": "node scripts/ambiente.mjs hml dev -p 4200",
+    "dev:prod": "node scripts/ambiente.mjs prod dev -p 4200",
+    "build": "npm run build:prod",
+    "build:dev": "node scripts/ambiente.mjs dev build",
+    "build:hml": "node scripts/ambiente.mjs hml build",
+    "build:prod": "node scripts/ambiente.mjs prod build",
+    "start": "next start -p 4200",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "next": "^15.5.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.2.0",
+    "@types/leaflet": "^1.9.22",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.17.0",
+    "eslint-config-next": "^15.5.0",
+    "typescript": "^5.7.0"
+  }
+}
