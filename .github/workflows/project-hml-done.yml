@@ -1,52 +1,67 @@
-# Move os cards do projeto "Tasty" para Done quando um PR é mergeado em hml.
+# Automação do projeto "Tasty" (Tasty-Flavors, projeto #1)
 #
-# Regra do time:
-#   - Task com merge em hml  -> Status = Done
-#   - Quando todas as sub-issues de uma User Story estiverem Done (ou HML/PRD Deployed) -> a US vai para Done
+# 1) Merge em hml (PR fechado com merge, base = hml)
+#    - Task ligada ao PR -> Status = Done (cards com a label `blocked` não são movidos)
+#    - Quando todas as sub-issues da User Story estiverem Done / HML Deployed / PRD Deployed
+#      e nenhuma estiver `blocked` -> a US vai para Done
 #
-# Quais issues são consideradas: as que o PR fecha (closingIssuesReferences) e as citadas
-# no título/corpo do PR com palavra-chave de fechamento, por exemplo:
-#   Closes #12 | Fixes Tasty-Flavors/tasty-auth-service#9 | Resolves https://github.com/Tasty-Flavors/tasty-app-bff/issues/7
+# 2) Label `blocked` numa issue
+#    - Card -> Status = Blocked
+#    - A US (issue pai) recebe a label `blocked` e vai para Blocked
+#    Ao remover a label: se nenhuma outra sub-task da US estiver bloqueada,
+#    a label `blocked` é removida da US (o status volta a ser decidido pelo time).
 #
-# Requer o secret PROJECT_TOKEN: PAT com acesso de escrita a Projects da organização
-# e leitura de issues dos repositórios (classic: escopos `project` e `repo`).
-name: Project - hml merge to Done
+# 3) Deploy gate (PR aberto/atualizado para hml ou master)
+#    - O check falha se o PR fecha uma issue `blocked` ou de uma US `blocked`.
+#      Para impedir o merge de verdade, marque o check "deploy-gate" como obrigatório
+#      na proteção dos branches hml e master.
+#
+# Issues consideradas: closingIssuesReferences do PR + referências no título/corpo com
+# palavra-chave de fechamento, ex.: Closes #12 | Fixes Tasty-Flavors/tasty-auth-service#9
+#
+# Requer o secret PROJECT_TOKEN (PAT classic com escopos `project` e `repo`).
+name: Project automation
 
 on:
   pull_request:
-    types: [closed]
-    branches: [hml]
+    types: [opened, edited, synchronize, reopened, closed]
+    branches: [hml, master, main]
+  issues:
+    types: [labeled, unlabeled]
 
 permissions:
   contents: read
 
-concurrency:
-  group: project-hml-done
-  cancel-in-progress: false
-
 jobs:
-  move-to-done:
-    if: github.event.pull_request.merged == true
+  project:
+    name: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && 'deploy-gate' || 'project-sync' }}
+    if: >-
+      (github.event_name == 'issues' && github.event.label.name == 'blocked') ||
+      (github.event_name == 'pull_request' && github.event.action != 'closed') ||
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
+       github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'hml')
     runs-on: ubuntu-latest
+    concurrency:
+      group: project-automation-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
-      - name: Move linked cards to Done
-        uses: actions/github-script@v7
+      - uses: actions/github-script@v7
         env:
           PROJECT_OWNER: Tasty-Flavors
           PROJECT_NUMBER: "1"
           DONE_STATUS: Done
+          BLOCKED_STATUS: Blocked
+          BLOCKED_LABEL: blocked
           FINISHED_STATUSES: "Done,HML Deployed,PRD Deployed"
         with:
           github-token: ${{ secrets.PROJECT_TOKEN }}
           script: |
-            const owner = process.env.PROJECT_OWNER;
-            const number = Number(process.env.PROJECT_NUMBER);
-            const doneName = process.env.DONE_STATUS;
-            const finished = process.env.FINISHED_STATUSES.split(',').map(s => s.trim());
-            const pr = context.payload.pull_request;
+            const env = process.env;
+            const owner = env.PROJECT_OWNER;
+            const finished = env.FINISHED_STATUSES.split(',').map(s => s.trim());
+            const BL = env.BLOCKED_LABEL.toLowerCase();
             const repo = context.repo;
 
-            // ---- Projeto e campo Status
+            // ---------- projeto / Status
             const { organization: { projectV2: project } } = await github.graphql(`
               query($owner:String!, $number:Int!) {
                 organization(login:$owner) {
@@ -55,129 +70,140 @@ jobs:
                     field(name:"Status") { ... on ProjectV2SingleSelectField { id options { id name } } }
                   }
                 }
-              }`, { owner, number });
+              }`, { owner, number: Number(env.PROJECT_NUMBER) });
             const statusField = project.field;
-            const doneOption = statusField.options.find(o => o.name === doneName);
-            if (!doneOption) throw new Error(`Opção "${doneName}" não encontrada no campo Status`);
+            const opt = (name) => {
+              const o = statusField.options.find(o => o.name === name);
+              if (!o) throw new Error(`Opção "${name}" não encontrada no campo Status`);
+              return o.id;
+            };
 
-            // ---- Issues ligadas ao PR
-            const refs = new Map(); // "owner/repo#n" -> {owner, repo, number}
-            const add = (o, r, n) => refs.set(`${o}/${r}#${n}`.toLowerCase(), { owner: o, repo: r, number: Number(n) });
+            // ---------- helpers
+            const ISSUE_FIELDS = `
+              id number url title
+              repository { name owner { login } }
+              labels(first:30) { nodes { name } }
+              projectItems(first:20) {
+                nodes { id project { id } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } }
+              }`;
+            const getIssue = async (o, r, n) => (await github.graphql(
+              `query($o:String!, $r:String!, $n:Int!) { repository(owner:$o, name:$r) { issue(number:$n) {
+                 ${ISSUE_FIELDS}
+                 parent { ${ISSUE_FIELDS} }
+               } } }`, { o, r, n })).repository.issue;
+            const getSubs = async (id) => (await github.graphql(
+              `query($id:ID!) { node(id:$id) { ... on Issue { subIssues(first:100) { nodes { ${ISSUE_FIELDS} } } } } }`,
+              { id })).node.subIssues.nodes;
 
-            const { repository: { pullRequest } } = await github.graphql(`
-              query($owner:String!, $repo:String!, $n:Int!) {
-                repository(owner:$owner, name:$repo) {
-                  pullRequest(number:$n) {
-                    closingIssuesReferences(first:50) { nodes { number repository { name owner { login } } } }
-                  }
-                }
-              }`, { owner: repo.owner, repo: repo.repo, n: pr.number });
-            for (const i of pullRequest.closingIssuesReferences.nodes) add(i.repository.owner.login, i.repository.name, i.number);
+            const isBlocked = (i) => i.labels.nodes.some(l => l.name.toLowerCase() === BL);
+            const item = (i) => i.projectItems.nodes.find(n => n.project.id === project.id);
+            const status = (i) => item(i)?.fieldValueByName?.name;
+            const ref = (i) => `${i.repository.owner.login}/${i.repository.name}#${i.number}`;
 
-            const text = `${pr.title}\n${pr.body || ''}`;
-            const kw = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)';
-            const re = new RegExp(
-              `\\b${kw}\\s*:?\\s+(?:https://github\\.com/([\\w.-]+)/([\\w.-]+)/issues/(\\d+)|([\\w.-]+)/([\\w.-]+)#(\\d+)|#(\\d+))`,
-              'gi');
-            for (const m of text.matchAll(re)) {
-              if (m[3]) add(m[1], m[2], m[3]);
-              else if (m[6]) add(m[4], m[5], m[6]);
-              else if (m[7]) add(repo.owner, repo.repo, m[7]);
+            async function setStatus(issue, name) {
+              let itemId = item(issue)?.id;
+              if (!itemId) {
+                itemId = (await github.graphql(
+                  `mutation($p:ID!, $c:ID!) { addProjectV2ItemById(input:{projectId:$p, contentId:$c}) { item { id } } }`,
+                  { p: project.id, c: issue.id })).addProjectV2ItemById.item.id;
+              }
+              if (status(issue) === name) return;
+              await github.graphql(`
+                mutation($p:ID!, $i:ID!, $f:ID!, $o:String!) {
+                  updateProjectV2ItemFieldValue(input:{projectId:$p, itemId:$i, fieldId:$f, value:{singleSelectOptionId:$o}}) { projectV2Item { id } }
+                }`, { p: project.id, i: itemId, f: statusField.id, o: opt(name) });
+              core.info(`${ref(issue)} -> ${name}`);
             }
 
-            if (refs.size === 0) {
-              core.notice('Nenhuma issue ligada a este PR (use "Closes #N" ou "Closes owner/repo#N" na descrição).');
+            async function prIssues(pr) {
+              const refs = new Map();
+              const add = (o, r, n) => refs.set(`${o}/${r}#${n}`.toLowerCase(), [o, r, Number(n)]);
+              const { repository: { pullRequest } } = await github.graphql(`
+                query($o:String!, $r:String!, $n:Int!) { repository(owner:$o, name:$r) { pullRequest(number:$n) {
+                  closingIssuesReferences(first:50) { nodes { number repository { name owner { login } } } } } } }`,
+                { o: repo.owner, r: repo.repo, n: pr.number });
+              for (const i of pullRequest.closingIssuesReferences.nodes) add(i.repository.owner.login, i.repository.name, i.number);
+              const kw = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)';
+              const re = new RegExp(`\\b${kw}\\s*:?\\s+(?:https://github\\.com/([\\w.-]+)/([\\w.-]+)/issues/(\\d+)|([\\w.-]+)/([\\w.-]+)#(\\d+)|#(\\d+))`, 'gi');
+              for (const m of `${pr.title}\n${pr.body || ''}`.matchAll(re)) {
+                if (m[3]) add(m[1], m[2], m[3]);
+                else if (m[6]) add(m[4], m[5], m[6]);
+                else if (m[7]) add(repo.owner, repo.repo, m[7]);
+              }
+              const out = [];
+              for (const [o, r, n] of refs.values()) {
+                try { const i = await getIssue(o, r, n); if (i) out.push(i); }
+                catch (e) { core.warning(`Não foi possível ler ${o}/${r}#${n}: ${e.message}`); }
+              }
+              return out;
+            }
+
+            // ---------- 2) label blocked
+            if (context.eventName === 'issues') {
+              const ev = context.payload;
+              const issue = await getIssue(repo.owner, repo.repo, ev.issue.number);
+              const parent = issue.parent;
+              if (ev.action === 'labeled') {
+                await setStatus(issue, env.BLOCKED_STATUS);
+                if (parent) {
+                  if (!isBlocked(parent)) {
+                    await github.rest.issues.addLabels({ owner: parent.repository.owner.login, repo: parent.repository.name,
+                      issue_number: parent.number, labels: [env.BLOCKED_LABEL] });
+                    await github.rest.issues.createComment({ owner: parent.repository.owner.login, repo: parent.repository.name,
+                      issue_number: parent.number,
+                      body: `🚫 **US bloqueada para deploy**: a sub-task ${ref(issue)} recebeu a label \`${env.BLOCKED_LABEL}\`.` });
+                  }
+                  await setStatus(parent, env.BLOCKED_STATUS);
+                }
+              } else if (parent && isBlocked(parent)) {
+                const stillBlocked = (await getSubs(parent.id)).filter(isBlocked);
+                if (stillBlocked.length) {
+                  core.info(`US ${ref(parent)} continua bloqueada por: ${stillBlocked.map(ref).join(', ')}`);
+                } else {
+                  await github.rest.issues.removeLabel({ owner: parent.repository.owner.login, repo: parent.repository.name,
+                    issue_number: parent.number, name: env.BLOCKED_LABEL }).catch(() => {});
+                  await github.rest.issues.createComment({ owner: parent.repository.owner.login, repo: parent.repository.name,
+                    issue_number: parent.number,
+                    body: `✅ **US desbloqueada**: nenhuma sub-task tem mais a label \`${env.BLOCKED_LABEL}\`. Mova a US para a coluna correta no projeto.` });
+                }
+              }
               return;
             }
 
-            // ---- Helpers
-            const issueQuery = `
-              query($owner:String!, $repo:String!, $n:Int!) {
-                repository(owner:$owner, name:$repo) {
-                  issue(number:$n) {
-                    id title url
-                    parent { id title url }
-                    projectItems(first:20) {
-                      nodes {
-                        id
-                        project { id }
-                        fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
-                      }
-                    }
-                  }
-                }
-              }`;
+            const pr = context.payload.pull_request;
+            const issues = await prIssues(pr);
 
-            const itemIn = (issue) => issue.projectItems.nodes.find(i => i.project.id === project.id);
-
-            async function ensureItem(contentId) {
-              const r = await github.graphql(`
-                mutation($p:ID!, $c:ID!) { addProjectV2ItemById(input:{projectId:$p, contentId:$c}) { item { id } } }`,
-                { p: project.id, c: contentId });
-              return r.addProjectV2ItemById.item.id;
-            }
-
-            async function setDone(itemId) {
-              await github.graphql(`
-                mutation($p:ID!, $i:ID!, $f:ID!, $o:String!) {
-                  updateProjectV2ItemFieldValue(input:{projectId:$p, itemId:$i, fieldId:$f, value:{singleSelectOptionId:$o}}) {
-                    projectV2Item { id }
-                  }
-                }`, { p: project.id, i: itemId, f: statusField.id, o: doneOption.id });
-            }
-
-            // ---- Move as tasks para Done
-            const parents = new Map();
-            for (const ref of refs.values()) {
-              let issue;
-              try {
-                issue = (await github.graphql(issueQuery, { owner: ref.owner, repo: ref.repo, n: ref.number })).repository.issue;
-              } catch (e) {
-                core.warning(`Não foi possível ler ${ref.owner}/${ref.repo}#${ref.number}: ${e.message}`);
-                continue;
+            // ---------- 3) deploy gate
+            if (context.payload.action !== 'closed') {
+              const blockers = [];
+              for (const i of issues) {
+                if (isBlocked(i)) blockers.push(`${ref(i)} (task com label ${env.BLOCKED_LABEL})`);
+                if (i.parent && isBlocked(i.parent)) blockers.push(`${ref(i.parent)} (US bloqueada, pai de ${ref(i)})`);
               }
-              if (!issue) continue;
-              const item = itemIn(issue);
-              const itemId = item ? item.id : await ensureItem(issue.id);
-              const current = item?.fieldValueByName?.name;
-              if (finished.includes(current)) {
-                core.info(`Já finalizada (${current}): ${issue.url}`);
+              if (blockers.length) {
+                core.setFailed(`Deploy bloqueado para ${pr.base.ref}:\n- ${[...new Set(blockers)].join('\n- ')}`);
               } else {
-                await setDone(itemId);
-                core.info(`Done: ${issue.url}`);
+                core.info(`Nenhum bloqueio nas issues ligadas (${issues.map(ref).join(', ') || 'nenhuma'}).`);
               }
-              if (issue.parent) parents.set(issue.parent.id, issue.parent);
+              return;
             }
 
-            // ---- Sobe a US para Done se todas as sub-issues estiverem finalizadas
-            for (const parent of parents.values()) {
-              const { node } = await github.graphql(`
-                query($id:ID!) {
-                  node(id:$id) {
-                    ... on Issue {
-                      id url
-                      projectItems(first:20) {
-                        nodes { id project { id } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } }
-                      }
-                      subIssues(first:100) {
-                        nodes {
-                          url
-                          projectItems(first:20) {
-                            nodes { project { id } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }`, { id: parent.id });
-
-              const pending = node.subIssues.nodes.filter(s => !finished.includes(itemIn(s)?.fieldValueByName?.name));
-              if (pending.length) {
-                core.info(`US ${node.url} continua aberta; faltam: ${pending.map(s => s.url).join(', ')}`);
-                continue;
-              }
-              const usItem = itemIn(node);
-              if (finished.includes(usItem?.fieldValueByName?.name)) continue;
-              await setDone(usItem ? usItem.id : await ensureItem(node.id));
-              core.info(`US em Done: ${node.url}`);
+            // ---------- 1) merge em hml
+            if (!issues.length) {
+              core.notice('Nenhuma issue ligada a este PR (use "Closes #N" ou "Closes owner/repo#N" na descrição).');
+              return;
+            }
+            const parents = new Map();
+            for (const i of issues) {
+              if (isBlocked(i)) core.warning(`${ref(i)} está bloqueada; não foi movida para Done.`);
+              else if (finished.includes(status(i))) core.info(`Já finalizada (${status(i)}): ${ref(i)}`);
+              else await setStatus(i, env.DONE_STATUS);
+              if (i.parent) parents.set(i.parent.id, i.parent);
+            }
+            for (const us of parents.values()) {
+              if (isBlocked(us)) { core.info(`US ${ref(us)} está bloqueada; não vai para Done.`); continue; }
+              const subs = await getSubs(us.id);
+              const pending = subs.filter(s => isBlocked(s) || !finished.includes(status(s)));
+              if (pending.length) { core.info(`US ${ref(us)} continua aberta; faltam: ${pending.map(ref).join(', ')}`); continue; }
+              if (!finished.includes(status(us))) await setStatus(us, env.DONE_STATUS);
             }
