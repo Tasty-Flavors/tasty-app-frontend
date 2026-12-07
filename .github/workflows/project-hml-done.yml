@@ -2,7 +2,7 @@
 #
 # Regra do time:
 #   - Task com merge em hml  -> Status = Done
-#   - Quando todas as sub-issues de uma User Story estiverem Done (ou Deployed) -> a US vai para Done
+#   - Quando todas as sub-issues de uma User Story estiverem Done (ou HML/PRD Deployed) -> a US vai para Done
 #
 # Quais issues são consideradas: as que o PR fecha (closingIssuesReferences) e as citadas
 # no título/corpo do PR com palavra-chave de fechamento, por exemplo:
@@ -35,7 +35,7 @@ jobs:
           PROJECT_OWNER: Tasty-Flavors
           PROJECT_NUMBER: "1"
           DONE_STATUS: Done
-          FINISHED_STATUSES: "Done,Deployed"
+          FINISHED_STATUSES: "Done,HML Deployed,PRD Deployed"
         with:
           github-token: ${{ secrets.PROJECT_TOKEN }}
           script: |
